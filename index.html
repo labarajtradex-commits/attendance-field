@@ -11,192 +11,215 @@
 header{background:#1f4e78;color:#fff;padding:14px 16px;font-weight:600}
 main{max-width:480px;margin:0 auto;padding:14px}
 .card{background:#fff;border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
-input,select,textarea{width:100%;padding:12px;margin:6px 0;border:1px solid #c5cdd6;border-radius:8px;font-size:16px}
+input,textarea{width:100%;padding:12px;margin:6px 0;border:1px solid #c5cdd6;border-radius:8px;font-size:16px}
 button{width:100%;padding:15px;margin-top:8px;border:0;border-radius:10px;font-size:17px;font-weight:600;color:#fff;background:#1f4e78}
 button.green{background:#18794e}button.red{background:#c0362c}button.grey{background:#5b6875}button:disabled{opacity:.45}
-.muted{color:#5b6875;font-size:14px}.hide{display:none}
-#msg{white-space:pre-wrap;font-weight:600}.err{color:#c0362c}
-li{margin-bottom:8px}audio{width:100%;margin-top:8px}
+video{width:100%;border-radius:10px;background:#000;transform:scaleX(-1)}
+.muted{color:#5b6875;font-size:14px}.hide{display:none}#msg{font-weight:600}.err{color:#c0362c}li{margin-bottom:8px}
 </style>
 </head>
 <body>
 <header>Tradex Field Attendance</header>
 <main>
+  <div id="msg" class="card hide"></div>
+
+  <div id="cam" class="card"><video id="video" autoplay muted playsinline></video><div class="muted" id="camStatus">Starting camera...</div></div>
+
   <div id="login" class="card">
-    <input id="code" placeholder="Employee code" autocomplete="username">
-    <input id="pin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="current-password">
-    <button id="loginBtn">Sign in</button>
+    <button id="goReg" class="green">New user: Register</button>
+    <button id="goPass" class="grey">Sign in with password</button>
+    <button id="retry">Scan face again</button>
+  </div>
+
+  <div id="creds" class="card hide">
+    <b id="credTitle"></b>
+    <input id="code" placeholder="Employee code (example TPS1001)" autocapitalize="characters">
+    <input id="name" placeholder="Full name">
+    <input id="pin" type="password" placeholder="Password">
+    <button id="capture">Capture my face</button>
+    <button id="confirm" class="green hide">Confirm and Register</button>
+    <button id="passIn" class="green">Sign in</button>
+    <button id="back" class="grey">Back</button>
   </div>
 
   <div id="app" class="hide">
     <div class="card"><b id="who"></b><div class="muted" id="status"></div></div>
-
     <div id="actions" class="card"></div>
-
     <div id="form" class="card hide">
       <b id="formTitle"></b>
-      <div class="muted" id="gps">Getting location...</div>
-      <select id="placeSel"></select>
-      <input id="place" placeholder="Customer / office name (type if not in list)">
-      <button id="rec" class="grey">🎤 Start voice note</button>
-      <audio id="player" controls class="hide"></audio>
-      <textarea id="note" rows="2" placeholder="Extra note (optional)"></textarea>
-      <label class="muted" id="selfieBox">Selfie<input id="selfie" type="file" accept="image/*" capture="user"></label>
+      <div class="muted" id="gps"></div>
+      <div id="address"></div>
+      <input id="company" list="places" placeholder="Company / office name">
+      <datalist id="places"></datalist>
+      <textarea id="work" rows="2" placeholder="What work? (short)"></textarea>
       <button id="save" class="green">Save</button>
       <button id="cancel" class="grey">Cancel</button>
     </div>
-
-    <div id="msg" class="card hide"></div>
     <div class="card"><b>Today</b><ol id="log"></ol></div>
-    <button id="logout" class="grey">Sign out of app</button>
+    <button id="logout" class="grey">Close (show face again next time)</button>
   </div>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
 <script>
-// Paste the Apps Script Web App URL (ends with /exec)
 var API = 'https://script.google.com/macros/s/AKfycbySR5sv2-wcgd7xPwTNfEdKZCz8GSCI4I0J3mxKipkpHFpVVM9A2kUHKW0ETdEMq1DdDg/exec';
+var MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
 var $ = function (id) { return document.getElementById(id); };
-var user = null, st = null, pos = null, action = null, rec = null, audio = null, reqId = null, watch = null;
-try { user = JSON.parse(localStorage.getItem('fa_user')); } catch (e) {}
+var token = '', mode = 'face', stream = null, timer = null, face = null, photo = '', pos = null, action = '', reqId = '', watch = null, models = null, busy = false;
 
 function api(body) {
-  // text/plain avoids a CORS preflight, which Apps Script cannot answer
-  return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(Object.assign({}, user, body)) })
+  return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(Object.assign({ token: token }, body)) })
     .then(function (r) { return r.json(); })
     .then(function (r) { if (!r.ok) throw new Error(r.msg); return r; });
 }
-function say(text, bad) { $('msg').textContent = text; $('msg').className = 'card' + (bad ? ' err' : ''); }
-function hideMsg() { $('msg').className = 'card hide'; }
+function say(text, bad) { $('msg').textContent = text; $('msg').className = text ? 'card' + (bad ? ' err' : '') : 'card hide'; }
+function fail(e) { say(e.message === 'Failed to fetch' ? 'No internet. Try again.' : e.message, true); }
+function show(id, on) { $(id).classList.toggle('hide', !on); }
 
-var BUTTONS = {
-  OFF: [['PUNCH_IN', 'PUNCH IN (arrived at first place)', 'green']],
-  AT_SITE: [['CONTINUE', 'Work done here — CONTINUE', ''], ['PUNCH_OUT', 'PUNCH OUT (day finished)', 'red']],
-  TRAVELLING: [['ARRIVE', 'NEXT WORK — I have arrived', 'green'], ['PUNCH_OUT', 'PUNCH OUT (day finished)', 'red']]
-};
-var STATUS = { OFF: 'Not punched in', AT_SITE: 'Working at site', TRAVELLING: 'On the way to next work' };
+/* ---------- camera and face ---------- */
+function loadModels() {
+  if (!models) models = Promise.all([faceapi.nets.tinyFaceDetector.loadFromUri(MODELS), faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODELS), faceapi.nets.faceRecognitionNet.loadFromUri(MODELS)])
+    .catch(function (e) { models = null; throw e; });
+  return models;
+}
+function stopCamera() {
+  clearTimeout(timer);
+  if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+  stream = null; show('cam', false);
+}
+function startCamera(onFace) {
+  stopCamera(); show('cam', true); $('camStatus').textContent = 'Starting camera...';
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } }).then(function (s) {
+    stream = s; $('video').srcObject = s;
+    return loadModels().then(function () {
+      $('camStatus').textContent = 'Look at the camera';
+      (function loop() {
+        if (stream !== s) return;
+        var v = $('video');
+        if (v.readyState < 2) { timer = setTimeout(loop, 400); return; }
+        faceapi.detectSingleFace(v, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 })).withFaceLandmarks(true).withFaceDescriptor().then(function (d) {
+          if (stream !== s) return;
+          if (d && d.detection.box.width > v.videoWidth * 0.18) onFace(Array.from(d.descriptor), snap());
+          else $('camStatus').textContent = d ? 'Move closer' : 'Look at the camera';
+          timer = setTimeout(loop, 600);
+        }).catch(function () { timer = setTimeout(loop, 1000); });
+      })();
+    });
+  }).catch(function () { $('camStatus').textContent = 'Camera not available. Allow camera permission.'; });
+}
+function snap() {
+  var v = $('video'), c = document.createElement('canvas');
+  c.width = 320; c.height = Math.round(v.videoHeight * 320 / v.videoWidth) || 240;
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.7).split(',')[1];
+}
 
-function render(r) {
-  st = r;
-  $('login').className = 'card hide'; $('app').className = '';
-  $('who').textContent = r.name + ' · ' + r.role;
-  $('status').textContent = STATUS[r.state];
-  $('actions').innerHTML = ''; $('actions').className = 'card';
-  BUTTONS[r.state].forEach(function (b) {
-    var el = document.createElement('button');
-    el.textContent = b[1]; el.className = b[2];
-    el.onclick = function () { openForm(b[0], b[1]); };
-    $('actions').appendChild(el);
+/* ---------- register and sign in ---------- */
+function home() {
+  token = ''; mode = 'face'; say('');
+  show('login', true); show('creds', false); show('app', false);
+  var last = 0;
+  startCamera(function (desc, img) {
+    if (busy || Date.now() - last < 3000) return;
+    busy = true; last = Date.now(); $('camStatus').textContent = 'Recognizing...';
+    api({ fn: 'face', face: desc }).then(function (r) { if (mode === 'face') enter(r, img); })
+      .catch(function (e) { if (mode === 'face') fail(e); }).then(function () { busy = false; });
   });
+}
+function credentials(register) {
+  mode = register ? 'register' : 'password'; face = null; say(''); stopCamera();
+  show('login', false); show('creds', true);
+  $('credTitle').textContent = register ? 'Register (first time only)' : 'Sign in with password';
+  show('name', register); show('capture', register); show('confirm', false); show('passIn', !register);
+}
+function enter(r, img) {
+  token = r.token; photo = img || ''; stopCamera(); say('');
+  show('login', false); show('creds', false); show('app', true); render(r);
+}
+$('goReg').onclick = function () { credentials(true); };
+$('goPass').onclick = function () { credentials(false); };
+$('back').onclick = home;
+$('retry').onclick = home;
+$('logout').onclick = home;
+$('capture').onclick = function () {
+  face = null; show('confirm', false); say('');
+  startCamera(function (desc) {
+    face = desc; $('video').pause(); clearTimeout(timer);
+    stream.getTracks().forEach(function (t) { t.stop(); }); stream = null;
+    $('camStatus').textContent = 'Face captured. Press Confirm and Register.';
+    show('confirm', true);
+  });
+};
+$('confirm').onclick = function () {
+  $('confirm').disabled = true; say('Saving...');
+  api({ fn: 'register', code: $('code').value, name: $('name').value, pin: $('pin').value, face: face }).then(function (r) {
+    home(); say(r.msg);
+  }).catch(fail).then(function () { $('confirm').disabled = false; });
+};
+$('passIn').onclick = function () {
+  say('Signing in...');
+  api({ fn: 'login', code: $('code').value, pin: $('pin').value }).then(function (r) { enter(r); }).catch(fail);
+};
+
+/* ---------- punch in, continue, log out ---------- */
+function button(text, cls, act) {
+  var b = document.createElement('button');
+  b.textContent = text; b.className = cls;
+  b.onclick = function () { openForm(act, text); };
+  $('actions').appendChild(b);
+}
+function render(r) {
+  $('who').textContent = r.name + ' (' + r.code + ') ' + (r.role || '');
+  var jobs = r.events.filter(function (e) { return e.action !== 'PUNCH_OUT'; }).length;
+  $('status').textContent = r.state === 'IN' ? 'Working. Jobs today: ' + jobs : 'Not punched in';
+  $('actions').innerHTML = ''; show('actions', true); show('form', false);
+  if (r.state === 'IN') {
+    button('CONTINUE: Job ' + (jobs + 1), '', 'CONTINUE');
+    button('LOG OUT (work finished)', 'red', 'PUNCH_OUT');
+  } else button('PUNCH IN', 'green', 'PUNCH_IN');
   $('log').innerHTML = '';
   r.events.forEach(function (e) {
     var li = document.createElement('li'), a = document.createElement('a');
-    li.textContent = e.time + ' · ' + e.action.replace('_', ' ') + ' · ' + e.place + (e.remarks ? ' — ' + e.remarks : '') + ' ';
+    li.textContent = e.time + ' ' + (e.action === 'PUNCH_OUT' ? 'Log out: ' : '') + e.company + (e.work ? ' - ' + e.work : '') + ' ';
     a.href = e.link; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Map';
     li.appendChild(a); $('log').appendChild(li);
   });
 }
-
+function stopGps() { if (watch !== null) navigator.geolocation.clearWatch(watch); watch = null; }
 function openForm(a, title) {
-  hideMsg();
-  action = a; audio = null; pos = null;
+  action = a; pos = null; say('');
   reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  $('actions').className = 'card hide'; $('form').className = 'card';
+  show('actions', false); show('form', true);
   $('formTitle').textContent = title;
-  $('place').value = ''; $('note').value = ''; $('selfie').value = ''; $('player').className = 'hide';
-  $('placeSel').innerHTML = '<option value="">Finding place name...</option>';
-  $('rec').textContent = '🎤 Start voice note';
-  $('selfieBox').className = 'muted' + (a === 'PUNCH_IN' && st.selfieRequired ? '' : ' hide');
+  $('company').value = ''; $('work').value = ''; $('places').innerHTML = ''; $('address').textContent = '';
+  $('work').placeholder = a === 'PUNCH_OUT' ? 'Closing note (optional)' : 'What work? (short)';
+  show('company', a !== 'PUNCH_OUT');
   $('gps').textContent = 'Getting location...';
-  if (!navigator.geolocation) return say('This phone does not support location.', true);
-  var asked = false;
+  var asked = false, mine = reqId;
+  stopGps();
   watch = navigator.geolocation.watchPosition(function (p) {
     pos = p.coords;
-    $('gps').textContent = 'Location found (±' + Math.round(pos.accuracy) + ' m)';
-    if (!asked && pos.accuracy < 200) { asked = true; findPlace(); }
+    $('gps').textContent = 'Location (±' + Math.round(pos.accuracy) + ' m)';
+    if (asked) return;
+    asked = true;
+    api({ fn: 'locate', lat: pos.latitude, lng: pos.longitude }).then(function (r) {
+      if (mine !== reqId) return;
+      $('address').textContent = '📍 ' + (r.address || pos.latitude.toFixed(5) + ', ' + pos.longitude.toFixed(5));
+      r.places.forEach(function (n) { $('places').appendChild(new Option(n)); });
+      if (r.places[0] && !$('company').value) $('company').value = r.places[0];
+    }).catch(fail);
   }, function () { say('Allow location permission and turn on GPS.', true); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
 }
-function findPlace() {
-  var mine = reqId;
-  api({ fn: 'locate', lat: pos.latitude, lng: pos.longitude }).then(function (r) {
-    if (mine !== reqId) return;
-    var names = r.places.concat(r.address ? [r.address] : []);
-    $('placeSel').innerHTML = '';
-    names.concat(['']).forEach(function (n) { $('placeSel').add(new Option(n || 'Other (type below)', n)); });
-  }).catch(function () { $('placeSel').innerHTML = '<option value="">Type the name below</option>'; });
-}
-function closeForm() {
-  if (watch !== null) navigator.geolocation.clearWatch(watch);
-  watch = null; reqId = null;
-  if (rec && rec.state === 'recording') rec.stop();
-  $('form').className = 'card hide'; $('actions').className = 'card';
-}
-
-$('rec').onclick = function () {
-  if (rec && rec.state === 'recording') return rec.stop();
-  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-    var chunks = [], mine = reqId;
-    rec = new MediaRecorder(stream);
-    rec.ondataavailable = function (e) { chunks.push(e.data); };
-    rec.onstop = function () {
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      clearTimeout(rec.limit);
-      $('save').disabled = false;
-      if (mine !== reqId) return;
-      var blob = new Blob(chunks, { type: rec.mimeType });
-      $('player').src = URL.createObjectURL(blob); $('player').className = '';
-      $('rec').textContent = '🎤 Record again';
-      readB64(blob).then(function (d) { audio = { data: d, mime: rec.mimeType }; });
-    };
-    rec.start(); $('save').disabled = true;
-    $('rec').textContent = '⏹ Stop recording (max 2 min)';
-    rec.limit = setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, 120000);
-  }).catch(function () { say('Allow microphone permission.', true); });
-};
-function readB64(blob) {
-  return new Promise(function (ok) {
-    var f = new FileReader();
-    f.onload = function () { ok(String(f.result).split(',')[1]); };
-    f.readAsDataURL(blob);
-  });
-}
-function selfie() {
-  var file = $('selfie').files[0];
-  if (!file) return Promise.resolve('');
-  return createImageBitmap(file).then(function (img) {
-    var k = Math.min(1, 640 / Math.max(img.width, img.height)), c = document.createElement('canvas');
-    c.width = img.width * k; c.height = img.height * k;
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.7).split(',')[1];
-  });
-}
-
+$('cancel').onclick = function () { reqId = ''; stopGps(); show('form', false); show('actions', true); say(''); };
 $('save').onclick = function () {
   if (!pos) return say('Wait for the location first.', true);
-  if (!audio && !$('note').value.trim()) return say('Record a voice note first.', true);
+  if (action !== 'PUNCH_OUT' && (!$('company').value.trim() || !$('work').value.trim())) return say('Write the company name and the work.', true);
   $('save').disabled = true; say('Saving...');
-  selfie().then(function (photo) {
-    return api({ fn: 'act', action: action, requestId: reqId, lat: pos.latitude, lng: pos.longitude, accuracy: pos.accuracy,
-      place: $('place').value.trim() || $('placeSel').value, note: $('note').value, audio: audio && audio.data, mime: audio && audio.mime, photo: photo });
-  }).then(function (r) {
-    closeForm(); render(r);
-    say('Saved ✓' + (r.saved ? ' ' + r.saved.place + (r.saved.remarks ? '\n' + r.saved.remarks : '') : ''));
-  }).catch(function (e) {
-    // The form stays filled, so Save can be pressed again without recording twice
-    say(e.message === 'Failed to fetch' ? 'No internet. Keep this screen open and press Save again.' : e.message, true);
-  }).then(function () { $('save').disabled = false; });
+  api({ fn: 'act', action: action, requestId: reqId, lat: pos.latitude, lng: pos.longitude, accuracy: pos.accuracy,
+    company: $('company').value, work: $('work').value, photo: action === 'PUNCH_IN' ? photo : '' }).then(function (r) {
+    stopGps(); render(r); say('Saved ✓');
+  }).catch(fail).then(function () { $('save').disabled = false; });
 };
-$('cancel').onclick = function () { closeForm(); hideMsg(); };
-
-function signIn() {
-  return api({ fn: 'state' }).then(function (r) {
-    try { localStorage.setItem('fa_user', JSON.stringify(user)); } catch (e) {}
-    hideMsg(); render(r);
-  }).catch(function (e) {
-    alert(e.message);
-  });
-}
-$('loginBtn').onclick = function () { user = { code: $('code').value.trim(), pin: $('pin').value.trim() }; signIn(); };
-$('logout').onclick = function () { try { localStorage.removeItem('fa_user'); } catch (e) {} location.reload(); };
-if (user) signIn();
+home();
 </script>
 </body>
 </html>
