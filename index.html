@@ -16,19 +16,20 @@ button{width:100%;padding:15px;margin-top:8px;border:0;border-radius:10px;font-s
 button.green{background:#18794e}button.red{background:#c0362c}button.grey{background:#5b6875}button:disabled{opacity:.45}
 video{width:100%;border-radius:10px;background:#000;transform:scaleX(-1)}
 .muted{color:#5b6875;font-size:14px}.hide{display:none}#msg{font-weight:600}.err{color:#c0362c}li{margin-bottom:8px}
+header{display:flex;justify-content:space-between;align-items:center}
+.link{width:auto;margin:0;padding:8px 12px;font-size:14px;background:#ffffff33}
+.plain{background:none;color:#1f4e78;font-size:15px;padding:8px}
 </style>
 </head>
 <body>
-<header>Tradex Field Attendance</header>
+<header>Tradex Field Attendance<button id="goReg" class="link">Register</button></header>
 <main>
   <div id="msg" class="card hide"></div>
 
   <div id="cam" class="card"><video id="video" autoplay muted playsinline></video><div class="muted" id="camStatus">Starting camera...</div></div>
 
   <div id="login" class="card">
-    <button id="goReg" class="green">New user: Register</button>
-    <button id="goPass" class="grey">Sign in with password</button>
-    <button id="retry">Scan face again</button>
+    <button id="goPass" class="plain">Sign in with password</button>
   </div>
 
   <div id="creds" class="card hide">
@@ -36,10 +37,9 @@ video{width:100%;border-radius:10px;background:#000;transform:scaleX(-1)}
     <input id="code" placeholder="Employee code (example TPS1001)" autocapitalize="characters">
     <input id="name" placeholder="Full name">
     <input id="pin" type="password" placeholder="Password">
-    <button id="capture">Capture my face</button>
-    <button id="confirm" class="green hide">Confirm and Register</button>
+    <button id="confirm" class="green">Register my face</button>
     <button id="passIn" class="green">Sign in</button>
-    <button id="back" class="grey">Back</button>
+    <button id="back" class="plain">Back</button>
   </div>
 
   <div id="app" class="hide">
@@ -114,9 +114,9 @@ function snap() {
 }
 
 /* ---------- register and sign in ---------- */
-function home() {
-  token = ''; mode = 'face'; say('');
-  show('login', true); show('creds', false); show('app', false);
+function home(note) {
+  token = ''; mode = 'face'; say(typeof note === 'string' ? note : '');
+  show('login', true); show('creds', false); show('app', false); show('goReg', true);
   var last = 0;
   startCamera(function (desc, img) {
     if (busy || Date.now() - last < 3000) return;
@@ -125,35 +125,41 @@ function home() {
       .catch(function (e) { if (mode === 'face') fail(e); }).then(function () { busy = false; });
   });
 }
+var samples = null, sending = false;
 function credentials(register) {
-  mode = register ? 'register' : 'password'; face = null; say(''); stopCamera();
-  show('login', false); show('creds', true);
-  $('credTitle').textContent = register ? 'Register (first time only)' : 'Sign in with password';
-  show('name', register); show('capture', register); show('confirm', false); show('passIn', !register);
+  mode = register ? 'register' : 'password'; samples = null; sending = false; say(''); stopCamera();
+  show('login', false); show('creds', true); show('goReg', false); $('confirm').disabled = false;
+  $('credTitle').textContent = register ? 'Registration (first time only)' : 'Sign in with password';
+  show('name', register); show('confirm', register); show('passIn', !register);
+  if (register) startCamera(collect);
+}
+/* takes 3 pictures of the face by itself and uses their average */
+function collect(desc, img) {
+  if (mode !== 'register' || !samples || sending) return;
+  samples.push(desc);
+  $('camStatus').textContent = 'Look straight... ' + samples.length + '/3';
+  if (samples.length < 3) return;
+  sending = true; say('Saving...');
+  var avg = desc.map(function (x, i) { return (samples[0][i] + samples[1][i] + x) / 3; });
+  api({ fn: 'register', code: $('code').value, name: $('name').value, pin: $('pin').value, face: avg }).then(function (r) {
+    if (mode !== 'register') return;
+    mode = 'face';
+    if (r.token) { enter(r, img); say(r.msg); } else home(r.msg);
+  }).catch(function (e) { fail(e); samples = null; $('confirm').disabled = false; })
+    .then(function () { sending = false; });
 }
 function enter(r, img) {
   token = r.token; photo = img || ''; stopCamera(); say('');
-  show('login', false); show('creds', false); show('app', true); render(r);
+  show('login', false); show('creds', false); show('app', true); show('goReg', false); render(r);
 }
 $('goReg').onclick = function () { credentials(true); };
 $('goPass').onclick = function () { credentials(false); };
 $('back').onclick = home;
-$('retry').onclick = home;
 $('logout').onclick = home;
-$('capture').onclick = function () {
-  face = null; show('confirm', false); say('');
-  startCamera(function (desc) {
-    face = desc; $('video').pause(); clearTimeout(timer);
-    stream.getTracks().forEach(function (t) { t.stop(); }); stream = null;
-    $('camStatus').textContent = 'Face captured. Press Confirm and Register.';
-    show('confirm', true);
-  });
-};
 $('confirm').onclick = function () {
-  $('confirm').disabled = true; say('Saving...');
-  api({ fn: 'register', code: $('code').value, name: $('name').value, pin: $('pin').value, face: face }).then(function (r) {
-    home(); say(r.msg);
-  }).catch(fail).then(function () { $('confirm').disabled = false; });
+  if (!$('code').value.trim() || !$('name').value.trim() || $('pin').value.trim().length < 4) return say('Write your code, name and a password (4 or more).', true);
+  say(''); samples = []; $('confirm').disabled = true;
+  $('camStatus').textContent = 'Look straight at the camera';
 };
 $('passIn').onclick = function () {
   say('Signing in...');
