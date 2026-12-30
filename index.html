@@ -52,9 +52,10 @@ header{display:flex;justify-content:space-between;align-items:center}
       <b id="formTitle"></b>
       <div class="muted" id="gps"></div>
       <div id="address"></div>
-      <input id="company" list="places" placeholder="Company / office name">
+      <input id="company" list="places" placeholder="Company name *">
       <datalist id="places"></datalist>
-      <textarea id="work" rows="2" placeholder="What work? (short)"></textarea>
+      <input id="site" placeholder="Site / location name *">
+      <textarea id="work" rows="2" placeholder="What work? *"></textarea>
       <button id="save" class="green">Save</button>
       <button id="cancel" class="grey">Cancel</button>
     </div>
@@ -203,7 +204,7 @@ function render(r) {
   $('log').innerHTML = '';
   r.events.forEach(function (e) {
     var li = document.createElement('li'), a = document.createElement('a');
-    li.textContent = e.time + ' ' + (e.action === 'PUNCH_OUT' ? 'Log out: ' : '') + e.company + (e.work ? ' - ' + e.work : '') + ' ';
+    li.textContent = e.time + ' ' + (e.action === 'PUNCH_OUT' ? 'Log out: ' : '') + e.company + (e.site ? ', ' + e.site : '') + (e.work ? ' - ' + e.work : '') + ' ';
     a.href = e.link; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Map';
     li.appendChild(a); $('log').appendChild(li);
   });
@@ -214,9 +215,9 @@ function openForm(a, title) {
   reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   show('actions', false); show('form', true);
   $('formTitle').textContent = title;
-  $('company').value = ''; $('work').value = ''; $('places').innerHTML = ''; $('address').textContent = '';
-  $('work').placeholder = a === 'PUNCH_OUT' ? 'Closing note (optional)' : 'What work? (short)';
-  show('company', a !== 'PUNCH_OUT');
+  $('company').value = ''; $('site').value = ''; $('work').value = ''; $('places').innerHTML = ''; $('address').textContent = '';
+  $('work').placeholder = a === 'PUNCH_OUT' ? 'Closing note (optional)' : 'What work? *';
+  show('company', a !== 'PUNCH_OUT'); show('site', a !== 'PUNCH_OUT'); check();
   $('gps').textContent = 'Getting location...';
   var asked = false, mine = reqId;
   stopGps();
@@ -229,19 +230,22 @@ function openForm(a, title) {
       if (mine !== reqId) return;
       $('address').textContent = '📍 ' + (r.address || pos.latitude.toFixed(5) + ', ' + pos.longitude.toFixed(5));
       r.places.forEach(function (n) { $('places').appendChild(new Option(n)); });
-      if (r.places[0] && !$('company').value) $('company').value = r.places[0];
     }).catch(fail);
   }, function () { say('Allow location permission and turn on GPS.', true); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
 }
+/* Save stays off until company, site and work are all written */
+function filled() { return action === 'PUNCH_OUT' || ['company', 'site', 'work'].every(function (id) { return $(id).value.trim(); }); }
+function check() { $('save').disabled = !filled(); }
+['company', 'site', 'work'].forEach(function (id) { $(id).oninput = check; });
 $('cancel').onclick = function () { reqId = ''; stopGps(); show('form', false); show('actions', true); say(''); };
 $('save').onclick = function () {
   if (!pos) return say('Wait for the location first.', true);
-  if (action !== 'PUNCH_OUT' && (!$('company').value.trim() || !$('work').value.trim())) return say('Write the company name and the work.', true);
+  if (!filled()) return say('Write the company name, site and work.', true);
   $('save').disabled = true; say('Saving...');
   api({ fn: 'act', action: action, requestId: reqId, lat: pos.latitude, lng: pos.longitude, accuracy: pos.accuracy,
-    company: $('company').value, work: $('work').value, photo: action === 'PUNCH_IN' ? photo : '' }).then(function (r) {
+    company: $('company').value, site: $('site').value, work: $('work').value, photo: action === 'PUNCH_IN' ? photo : '' }).then(function (r) {
     stopGps(); render(r); say('Saved ✓');
-  }).catch(fail).then(function () { $('save').disabled = false; });
+  }).catch(fail).then(check);
 };
 home();
 </script>
