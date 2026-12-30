@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1f4e78">
 <link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>Tradex Field Attendance</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f2f4f7;color:#14202b}
@@ -30,6 +31,8 @@ header{display:flex;justify-content:space-between;align-items:center}
 
   <div id="login" class="card">
     <button id="goPass" class="plain">Sign in with password</button>
+    <button id="install" class="green hide">Add app icon to phone</button>
+    <div id="installTip" class="muted hide"></div>
   </div>
 
   <div id="creds" class="card hide">
@@ -165,6 +168,21 @@ $('passIn').onclick = function () {
   say('Signing in...');
   api({ fn: 'login', code: $('code').value, pin: $('pin').value }).then(function (r) { enter(r); }).catch(fail);
 };
+
+/* ---------- add the app icon to the phone ---------- */
+var installPrompt = null;
+var installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installPrompt = e; });
+window.addEventListener('appinstalled', function () { $('install').classList.add('hide'); $('installTip').classList.add('hide'); });
+if (!installed) $('install').classList.remove('hide');
+$('install').onclick = function () {
+  if (installPrompt) { installPrompt.prompt(); installPrompt = null; return; }
+  $('installTip').textContent = /iphone|ipad|ipod/i.test(navigator.userAgent)
+    ? 'iPhone: open this page in Safari, tap the Share button, then "Add to Home Screen".'
+    : 'Open the browser menu (3 dots), then tap "Add to Home screen" or "Install app".';
+  $('installTip').classList.remove('hide');
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
 
 /* ---------- punch in, continue, log out ---------- */
 function button(text, cls, act) {
