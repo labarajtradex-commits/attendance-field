@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1f4e78">
+<link rel="manifest" href="manifest.json">
+<title>Tradex Field Attendance</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f2f4f7;color:#14202b}
+header{background:#1f4e78;color:#fff;padding:14px 16px;font-weight:600}
+main{max-width:480px;margin:0 auto;padding:14px}
+.card{background:#fff;border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+input,select,textarea{width:100%;padding:12px;margin:6px 0;border:1px solid #c5cdd6;border-radius:8px;font-size:16px}
+button{width:100%;padding:15px;margin-top:8px;border:0;border-radius:10px;font-size:17px;font-weight:600;color:#fff;background:#1f4e78}
+button.green{background:#18794e}button.red{background:#c0362c}button.grey{background:#5b6875}button:disabled{opacity:.45}
+.muted{color:#5b6875;font-size:14px}.hide{display:none}
+#msg{white-space:pre-wrap;font-weight:600}.err{color:#c0362c}
+li{margin-bottom:8px}audio{width:100%;margin-top:8px}
+</style>
+</head>
+<body>
+<header>Tradex Field Attendance</header>
+<main>
+  <div id="login" class="card">
+    <input id="code" placeholder="Employee code" autocomplete="username">
+    <input id="pin" type="password" inputmode="numeric" placeholder="PIN" autocomplete="current-password">
+    <button id="loginBtn">Sign in</button>
+  </div>
+
+  <div id="app" class="hide">
+    <div class="card"><b id="who"></b><div class="muted" id="status"></div></div>
+
+    <div id="actions" class="card"></div>
+
+    <div id="form" class="card hide">
+      <b id="formTitle"></b>
+      <div class="muted" id="gps">Getting location...</div>
+      <select id="placeSel"></select>
+      <input id="place" placeholder="Customer / office name (type if not in list)">
+      <button id="rec" class="grey">🎤 Start voice note</button>
+      <audio id="player" controls class="hide"></audio>
+      <textarea id="note" rows="2" placeholder="Extra note (optional)"></textarea>
+      <label class="muted" id="selfieBox">Selfie<input id="selfie" type="file" accept="image/*" capture="user"></label>
+      <button id="save" class="green">Save</button>
+      <button id="cancel" class="grey">Cancel</button>
+    </div>
+
+    <div id="msg" class="card hide"></div>
+    <div class="card"><b>Today</b><ol id="log"></ol></div>
+    <button id="logout" class="grey">Sign out of app</button>
+  </div>
+</main>
+<script>
+// Paste the Apps Script Web App URL (ends with /exec)
+var API = 'https://script.google.com/macros/s/AKfycbySR5sv2-wcgd7xPwTNfEdKZCz8GSCI4I0J3mxKipkpHFpVVM9A2kUHKW0ETdEMq1DdDg/exec';
+var $ = function (id) { return document.getElementById(id); };
+var user = null, st = null, pos = null, action = null, rec = null, audio = null, reqId = null, watch = null;
+try { user = JSON.parse(localStorage.getItem('fa_user')); } catch (e) {}
+
+function api(body) {
+  // text/plain avoids a CORS preflight, which Apps Script cannot answer
+  return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(Object.assign({}, user, body)) })
+    .then(function (r) { return r.json(); })
+    .then(function (r) { if (!r.ok) throw new Error(r.msg); return r; });
+}
+function say(text, bad) { $('msg').textContent = text; $('msg').className = 'card' + (bad ? ' err' : ''); }
+function hideMsg() { $('msg').className = 'card hide'; }
+
+var BUTTONS = {
+  OFF: [['PUNCH_IN', 'PUNCH IN (arrived at first place)', 'green']],
+  AT_SITE: [['CONTINUE', 'Work done here — CONTINUE', ''], ['PUNCH_OUT', 'PUNCH OUT (day finished)', 'red']],
+  TRAVELLING: [['ARRIVE', 'NEXT WORK — I have arrived', 'green'], ['PUNCH_OUT', 'PUNCH OUT (day finished)', 'red']]
+};
+var STATUS = { OFF: 'Not punched in', AT_SITE: 'Working at site', TRAVELLING: 'On the way to next work' };
+
+function render(r) {
+  st = r;
+  $('login').className = 'card hide'; $('app').className = '';
+  $('who').textContent = r.name + ' · ' + r.role;
+  $('status').textContent = STATUS[r.state];
+  $('actions').innerHTML = ''; $('actions').className = 'card';
+  BUTTONS[r.state].forEach(function (b) {
+    var el = document.createElement('button');
+    el.textContent = b[1]; el.className = b[2];
+    el.onclick = function () { openForm(b[0], b[1]); };
+    $('actions').appendChild(el);
+  });
+  $('log').innerHTML = '';
+  r.events.forEach(function (e) {
+    var li = document.createElement('li'), a = document.createElement('a');
+    li.textContent = e.time + ' · ' + e.action.replace('_', ' ') + ' · ' + e.place + (e.remarks ? ' — ' + e.remarks : '') + ' ';
+    a.href = e.link; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Map';
+    li.appendChild(a); $('log').appendChild(li);
+  });
+}
+
+function openForm(a, title) {
+  hideMsg();
+  action = a; audio = null; pos = null;
+  reqId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  $('actions').className = 'card hide'; $('form').className = 'card';
+  $('formTitle').textContent = title;
+  $('place').value = ''; $('note').value = ''; $('selfie').value = ''; $('player').className = 'hide';
+  $('placeSel').innerHTML = '<option value="">Finding place name...</option>';
+  $('rec').textContent = '🎤 Start voice note';
+  $('selfieBox').className = 'muted' + (a === 'PUNCH_IN' && st.selfieRequired ? '' : ' hide');
+  $('gps').textContent = 'Getting location...';
+  if (!navigator.geolocation) return say('This phone does not support location.', true);
+  var asked = false;
+  watch = navigator.geolocation.watchPosition(function (p) {
+    pos = p.coords;
+    $('gps').textContent = 'Location found (±' + Math.round(pos.accuracy) + ' m)';
+    if (!asked && pos.accuracy < 200) { asked = true; findPlace(); }
+  }, function () { say('Allow location permission and turn on GPS.', true); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+}
+function findPlace() {
+  var mine = reqId;
+  api({ fn: 'locate', lat: pos.latitude, lng: pos.longitude }).then(function (r) {
+    if (mine !== reqId) return;
+    var names = r.places.concat(r.address ? [r.address] : []);
+    $('placeSel').innerHTML = '';
+    names.concat(['']).forEach(function (n) { $('placeSel').add(new Option(n || 'Other (type below)', n)); });
+  }).catch(function () { $('placeSel').innerHTML = '<option value="">Type the name below</option>'; });
+}
+function closeForm() {
+  if (watch !== null) navigator.geolocation.clearWatch(watch);
+  watch = null; reqId = null;
+  if (rec && rec.state === 'recording') rec.stop();
+  $('form').className = 'card hide'; $('actions').className = 'card';
+}
+
+$('rec').onclick = function () {
+  if (rec && rec.state === 'recording') return rec.stop();
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    var chunks = [], mine = reqId;
+    rec = new MediaRecorder(stream);
+    rec.ondataavailable = function (e) { chunks.push(e.data); };
+    rec.onstop = function () {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      clearTimeout(rec.limit);
+      $('save').disabled = false;
+      if (mine !== reqId) return;
+      var blob = new Blob(chunks, { type: rec.mimeType });
+      $('player').src = URL.createObjectURL(blob); $('player').className = '';
+      $('rec').textContent = '🎤 Record again';
+      readB64(blob).then(function (d) { audio = { data: d, mime: rec.mimeType }; });
+    };
+    rec.start(); $('save').disabled = true;
+    $('rec').textContent = '⏹ Stop recording (max 2 min)';
+    rec.limit = setTimeout(function () { if (rec.state === 'recording') rec.stop(); }, 120000);
+  }).catch(function () { say('Allow microphone permission.', true); });
+};
+function readB64(blob) {
+  return new Promise(function (ok) {
+    var f = new FileReader();
+    f.onload = function () { ok(String(f.result).split(',')[1]); };
+    f.readAsDataURL(blob);
+  });
+}
+function selfie() {
+  var file = $('selfie').files[0];
+  if (!file) return Promise.resolve('');
+  return createImageBitmap(file).then(function (img) {
+    var k = Math.min(1, 640 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = img.width * k; c.height = img.height * k;
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.7).split(',')[1];
+  });
+}
+
+$('save').onclick = function () {
+  if (!pos) return say('Wait for the location first.', true);
+  if (!audio && !$('note').value.trim()) return say('Record a voice note first.', true);
+  $('save').disabled = true; say('Saving...');
+  selfie().then(function (photo) {
+    return api({ fn: 'act', action: action, requestId: reqId, lat: pos.latitude, lng: pos.longitude, accuracy: pos.accuracy,
+      place: $('place').value.trim() || $('placeSel').value, note: $('note').value, audio: audio && audio.data, mime: audio && audio.mime, photo: photo });
+  }).then(function (r) {
+    closeForm(); render(r);
+    say('Saved ✓' + (r.saved ? ' ' + r.saved.place + (r.saved.remarks ? '\n' + r.saved.remarks : '') : ''));
+  }).catch(function (e) {
+    // The form stays filled, so Save can be pressed again without recording twice
+    say(e.message === 'Failed to fetch' ? 'No internet. Keep this screen open and press Save again.' : e.message, true);
+  }).then(function () { $('save').disabled = false; });
+};
+$('cancel').onclick = function () { closeForm(); hideMsg(); };
+
+function signIn() {
+  return api({ fn: 'state' }).then(function (r) {
+    try { localStorage.setItem('fa_user', JSON.stringify(user)); } catch (e) {}
+    hideMsg(); render(r);
+  }).catch(function (e) {
+    alert(e.message);
+  });
+}
+$('loginBtn').onclick = function () { user = { code: $('code').value.trim(), pin: $('pin').value.trim() }; signIn(); };
+$('logout').onclick = function () { try { localStorage.removeItem('fa_user'); } catch (e) {} location.reload(); };
+if (user) signIn();
+</script>
+</body>
+</html>
